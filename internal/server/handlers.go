@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -14,24 +14,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jaevor/go-nanoid"
 	"github.com/vilas-gannaram/Lynkr/internal/database"
 	"github.com/vilas-gannaram/Lynkr/ui"
 )
 
-type Data struct {
-	Queries *database.Queries
-	Pool    *pgxpool.Pool
-}
-
-type Handlers struct {
-	conn  *Data
-	codex *Codex
-	cache *Cache
-}
-
-type CreateLinkRequest struct {
+type createLinkRequest struct {
 	TargetURL string      `json:"target_url"`
 	Title     pgtype.Text `json:"title"`
 }
@@ -43,7 +31,7 @@ var canonicNanoid, _ = nanoid.CustomASCII("abcdefghjkmnpqrstvwxyz23456789", 8)
 // @Method: GET
 // @Route: /
 // @Desc: Returns HomePage
-func (h *Handlers) HomePage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) homePage(w http.ResponseWriter, r *http.Request) {
 	limit := parseQueryInt(r, "limit", 100)
 	page := parseQueryInt(r, "page", 1)
 
@@ -62,7 +50,7 @@ func (h *Handlers) HomePage(w http.ResponseWriter, r *http.Request) {
 		Offset: offset,
 	}
 
-	urls, err := h.conn.Queries.ListURL(r.Context(), params)
+	urls, err := s.queries.ListURL(r.Context(), params)
 	if err != nil {
 		log.Println("Error fetching urls:", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -95,11 +83,11 @@ func (h *Handlers) HomePage(w http.ResponseWriter, r *http.Request) {
 // @Method: POST
 // @Route: /api/links
 // @Desc: Generates and returns a shortened URL alias for a given long URL input
-func (h *Handlers) CreateLink(w http.ResponseWriter, r *http.Request) {
-	var requestPayload CreateLinkRequest
+func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
+	var requestPayload createLinkRequest
 
-	if err := h.codex.readJSON(w, r, &requestPayload); err != nil {
-		h.codex.errorJSON(w, err)
+	if err := readJSON(w, r, &requestPayload); err != nil {
+		errorJSON(w, err)
 		return
 	}
 
@@ -126,22 +114,22 @@ func (h *Handlers) CreateLink(w http.ResponseWriter, r *http.Request) {
 		shortKey = canonicNanoid()
 
 		// 1. Start a NEW transaction for each attempt
-		tx, err := h.conn.Pool.Begin(ctx)
+		tx, err := s.conn.Begin(ctx)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 
 		// 2. Try the insert
-		qtx := h.conn.Queries.WithTx(tx)
+		qtx := s.queries.WithTx(tx)
 		created, err = qtx.CreateURL(ctx, database.CreateURLParams{
 			Code:      shortKey,
 			TargetUrl: requestPayload.TargetURL,
 			Title:     requestPayload.Title,
 		})
 
+		// 3. Commit only on success
 		if err == nil {
-			// 3. Commit only on success
 			if err = tx.Commit(ctx); err == nil {
 				success = true
 				break
@@ -162,7 +150,7 @@ func (h *Handlers) CreateLink(w http.ResponseWriter, r *http.Request) {
 
 	// Warm the cache so the first redirect doesn't miss. Done in the background
 	// so a slow/degraded Redis write doesn't delay the API response.
-	go h.cache.SetLink(context.Background(), created.Code, created.ID, created.TargetUrl)
+	go s.cache.SetLink(context.Background(), created.Code, created.ID, created.TargetUrl)
 
 	// Build response...
 	scheme := "http"
@@ -170,13 +158,13 @@ func (h *Handlers) CreateLink(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	fullURL := fmt.Sprintf("%s://%s/%s", scheme, r.Host, shortKey)
-	h.codex.writeJSON(w, http.StatusAccepted, fullURL)
+	writeJSON(w, http.StatusAccepted, fullURL)
 }
 
-// @Method: GET
+// Redirect @Method: GET
 // @Route: /{code}
 // @Desc: Accpets the code & redirect user to actual link
-func (h *Handlers) Redirect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	// Check for the "Prediction" headers
 	purpose := r.Header.Get("Sec-Purpose")
 	isFakeRequest := strings.Contains(purpose, "prefetch") || strings.Contains(purpose, "prerender")
@@ -185,9 +173,9 @@ func (h *Handlers) Redirect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Cache-aside: try Redis first, only fall back to the DB on a miss
-	linkID, targetURL, hit := h.cache.GetLink(ctx, shortKey)
+	linkID, targetURL, hit := s.cache.GetLink(ctx, shortKey)
 	if !hit {
-		link, err := h.conn.Queries.GetURLByCode(ctx, shortKey)
+		link, err := s.queries.GetURLByCode(ctx, shortKey)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				http.NotFound(w, r)
@@ -198,7 +186,7 @@ func (h *Handlers) Redirect(w http.ResponseWriter, r *http.Request) {
 		}
 
 		linkID, targetURL = link.ID, link.TargetUrl
-		go h.cache.SetLink(context.Background(), shortKey, linkID, targetURL)
+		go s.cache.SetLink(context.Background(), shortKey, linkID, targetURL)
 	}
 
 	// Incrementing the count in background, making the redirect faster
@@ -206,7 +194,7 @@ func (h *Handlers) Redirect(w http.ResponseWriter, r *http.Request) {
 		go func(linkID int64) {
 			// Use background context for background task to ensure it completes
 			// even if the original request context is cancelled.
-			err := h.conn.Queries.RecordClick(context.Background(), linkID)
+			err := s.queries.RecordClick(context.Background(), linkID)
 			if err != nil {
 				log.Println("Error updating stats:", err)
 			}
@@ -217,10 +205,10 @@ func (h *Handlers) Redirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
-// @Method: GET
+// ListLinks @Method: GET
 // @Route: /api/links
 // @Desc: Lists all the shorts & long url mappings
-func (h *Handlers) ListLinks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	limit := parseQueryInt(r, "limit", 100)
@@ -241,7 +229,7 @@ func (h *Handlers) ListLinks(w http.ResponseWriter, r *http.Request) {
 		Offset: offset,
 	}
 
-	results, err := h.conn.Queries.ListURL(ctx, params)
+	results, err := s.queries.ListURL(ctx, params)
 	if err != nil {
 		http.Error(w, "Database error", http.StatusInternalServerError)
 		return
@@ -251,26 +239,26 @@ func (h *Handlers) ListLinks(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(results)
 }
 
-// @Method: DELETE
+// DeleteLink @Method: DELETE
 // @Route: /api/links/{code}
 // @Desc: Delete a short URL
-func (h *Handlers) DeleteLink(w http.ResponseWriter, r *http.Request) {
+func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 	shortKey := chi.URLParam(r, "code")
 	ctx := r.Context()
 
-	deleted, err := h.conn.Queries.DeleteURL(ctx, shortKey)
+	deleted, err := s.queries.DeleteURL(ctx, shortKey)
 	if err != nil {
 		log.Println("Error deleting link:", err)
-		h.codex.errorJSON(w, errors.New("could not delete link"), http.StatusInternalServerError)
+		errorJSON(w, errors.New("could not delete link"), http.StatusInternalServerError)
 		return
 	}
 	if deleted == 0 {
-		h.codex.errorJSON(w, errors.New("link not found"), http.StatusNotFound)
+		errorJSON(w, errors.New("link not found"), http.StatusNotFound)
 		return
 	}
 
 	// Evict after the DB delete so the redirect path can't keep serving it.
-	h.cache.DeleteLink(ctx, shortKey)
+	s.cache.DeleteLink(ctx, shortKey)
 
 	w.WriteHeader(http.StatusNoContent)
 }

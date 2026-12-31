@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"io/fs"
@@ -11,11 +11,7 @@ import (
 	"github.com/vilas-gannaram/Lynkr/ui"
 )
 
-type Routes struct {
-	Handlers *Handlers
-}
-
-func (rt *Routes) Setup() http.Handler {
+func (s *Server) Routes() http.Handler {
 	mux := chi.NewRouter()
 
 	// Basic CORS
@@ -39,12 +35,12 @@ func (rt *Routes) Setup() http.Handler {
 	}
 	mux.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
 
-	mux.Get("/", rt.Handlers.HomePage)
-	mux.Get("/{code}", rt.Handlers.Redirect)
+	mux.Get("/", s.homePage)
+	mux.Get("/{code}", s.redirect)
 
-	mux.Get("/api/links", rt.Handlers.ListLinks)
-	mux.Post("/api/links", rt.Handlers.CreateLink)
-	mux.Delete("/api/links/{code}", rt.Handlers.DeleteLink)
+	mux.Get("/api/links", s.listLinks)
+	mux.Post("/api/links", s.createLink)
+	mux.Delete("/api/links/{code}", s.deleteLink)
 
 	return mux
 }

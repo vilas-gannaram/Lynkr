@@ -1,4 +1,4 @@
-package main
+package cache
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Cache-aside layer for shortcode -> URL lookups. A nil rdb means no cache
+// Cache cache-aside layer for shortcode -> URL lookups. A nil rdb means no cache
 // is configured (or Redis was unreachable at startup), and every method
 // becomes a no-op so the app runs fine without one.
 type Cache struct {
@@ -25,7 +25,7 @@ const urlCacheTTL = 24 * time.Hour
 // client's much longer default ReadTimeout (3s) / DialTimeout (5s).
 const redisCallTimeout = 150 * time.Millisecond
 
-func NewCache(redisURL string) *Cache {
+func New(redisURL string) *Cache {
 	if redisURL == "" {
 		log.Println("REDIS_URL not set, running without a cache layer")
 		return &Cache{}

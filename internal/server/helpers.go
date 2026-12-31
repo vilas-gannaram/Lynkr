@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"encoding/json"
@@ -13,10 +13,7 @@ type jsonResponse struct {
 	Data    any    `json:"data,omitempty"`
 }
 
-// @desc: Read/Write JSON at HTTP layer
-type Codex struct{}
-
-func (c *Codex) readJSON(w http.ResponseWriter, r *http.Request, data any) error {
+func readJSON(w http.ResponseWriter, r *http.Request, data any) error {
 	maxBytes := 1048576 // 1MB
 
 	//
@@ -36,7 +33,7 @@ func (c *Codex) readJSON(w http.ResponseWriter, r *http.Request, data any) error
 	return nil
 }
 
-func (c *Codex) writeJSON(w http.ResponseWriter, status int, data any, headers ...http.Header) error {
+func writeJSON(w http.ResponseWriter, status int, data any, headers ...http.Header) error {
 	out, err := json.MarshalIndent(data, "", "\t")
 	if err != nil {
 		return err
@@ -58,7 +55,7 @@ func (c *Codex) writeJSON(w http.ResponseWriter, status int, data any, headers .
 	return nil
 }
 
-func (c *Codex) errorJSON(w http.ResponseWriter, err error, status ...int) error {
+func errorJSON(w http.ResponseWriter, err error, status ...int) error {
 	statusCode := http.StatusBadRequest
 	if len(status) > 0 {
 		statusCode = status[0]
@@ -69,7 +66,7 @@ func (c *Codex) errorJSON(w http.ResponseWriter, err error, status ...int) error
 		Message: err.Error(),
 	}
 
-	return c.writeJSON(w, statusCode, payload)
+	return writeJSON(w, statusCode, payload)
 }
 
 // Helper to parse query integer with a default fallback
